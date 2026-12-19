@@ -11,7 +11,10 @@ LocalEnvironment.Load();
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.Configure<MessageOptions>(builder.Configuration.GetSection(key: "Message"));
+builder.Services.AddOptions<MessageOptions>().BindConfiguration("Message")
+    .Validate(x => x.MaxProcessingAttempts > 0, "MaxProcessingAttempts must be positive.")
+    .Validate(x => x.RetryDelaySeconds is > 0 and <= 86400, "RetryDelaySeconds must be between 1 and 86400.")
+    .ValidateOnStart();
 builder.Services.Configure<ThresholdOptions>(builder.Configuration.GetSection(key: "Threshold"));
 builder.Services.Configure<ModelOptions>(builder.Configuration.GetSection(key: "Model"));
 builder.Services.Configure<FeedOptions>(builder.Configuration.GetSection("Feed"));

@@ -2,6 +2,8 @@ namespace PowerLinesWeb.Messaging;
 
 public class MessageOptions
 {
+    public int MaxProcessingAttempts { get; set; } = 3;
+    public int RetryDelaySeconds { get; set; } = 5;
     public string Host { get; set; }
     public int Port { get; set; }
     public string Username { get; set; }

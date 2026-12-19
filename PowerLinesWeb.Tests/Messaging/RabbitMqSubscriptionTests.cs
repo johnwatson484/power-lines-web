@@ -121,7 +121,7 @@ public class RabbitMqSubscriptionTests : IntegrationFixture
     }
 
     [Test]
-    public async Task Failed_database_handler_requeues_after_delay_and_can_commit_on_retry()
+    public async Task Failed_database_handler_retries_after_delay_and_can_commit_on_retry()
     {
         var attempts = 0;
         var firstFailure = Signal();
@@ -145,21 +145,65 @@ public class RabbitMqSubscriptionTests : IntegrationFixture
     }
 
     [Test]
-    public async Task Invalid_payload_remains_recoverable_after_repeated_failures_and_shutdown()
+    public async Task Invalid_payload_is_retained_after_three_attempts_and_next_result_commits()
     {
         var attempts = 0;
-        Subscribe((message, token) => { Interlocked.Increment(ref attempts); return SaveResult(message, token); });
+        Subscribe((message, token) =>
+        {
+            if (message == "{invalid json") Interlocked.Increment(ref attempts);
+            return SaveResult(message, token);
+        });
         Publish("{invalid json");
-        await Until(() => Volatile.Read(ref attempts) >= 2);
-        stopping.Cancel();
+        Publish(Result(1));
+        await Until(() => ResultCount() == 1 && publisher.MessageCount(queue + ".dead") == 1);
+        Assert.That(attempts, Is.EqualTo(3));
+        var recovered = publisher.BasicGet(queue + ".dead", autoAck: true);
+        Assert.That(recovered.BasicProperties.Persistent, Is.True);
+        Assert.That(recovered.BasicProperties.MessageId, Is.EqualTo("test-id"));
+        Assert.That(Encoding.UTF8.GetString(recovered.Body.Span), Is.EqualTo("{invalid json"));
+        var headers = recovered.BasicProperties.Headers;
+        Assert.That(headers["x-processing-attempts"], Is.EqualTo(3));
+        Assert.That(Encoding.UTF8.GetString((byte[])headers["x-original-queue"]), Is.EqualTo(queue));
+        Assert.That(Encoding.UTF8.GetString((byte[])headers["x-failure-reason"]), Is.EqualTo("Invalid JSON payload"));
+        Assert.That(headers.ContainsKey("x-failed-at"), Is.True);
+    }
+
+    [Test]
+    public async Task Database_rejection_and_ambiguous_rename_are_quarantined_without_blocking_other_results()
+    {
+        using var scope = provider.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        db.Database.ExecuteSqlRaw("""ALTER TABLE results ADD CONSTRAINT reject_test CHECK ("SourceFileHash" <> 'reject')""");
+        Subscribe(SaveResult);
+        var invalid = Result(1);
+        invalid.SourceFileHash = "reject";
+        Publish(invalid);
+        Publish(Result(2));
+        var renamed = Result(2);
+        renamed.HomeTeam = "Another name";
+        renamed.SourceMatchId = "renamed";
+        Publish(renamed);
+        Publish(Result(3));
+        await Until(() => ResultCount() == 2 && publisher.MessageCount(queue + ".dead") == 2);
+        var errors = Enumerable.Range(0, 2).Select(_ => publisher.BasicGet(queue + ".dead", true))
+            .Select(x => Encoding.UTF8.GetString((byte[])x.BasicProperties.Headers["x-failure-reason"])).ToArray();
+        Assert.That(errors[0], Does.Contain("23514 reject_test"));
+        Assert.That(errors[1], Does.Contain("Ambiguous renamed result"));
+        Assert.That(db.MarketQuotes.Count(), Is.EqualTo(4));
+    }
+
+    [Test]
+    public async Task Missing_dead_queue_leaves_the_original_for_recovery()
+    {
+        var failed = Subscribe(SaveResult);
+        publisher.QueueDelete(queue + ".dead");
+        Publish("{broken");
+        await failed.Stopped.WaitAsync(TimeSpan.FromSeconds(10));
         connections[0].Abort();
         await Until(() => publisher.MessageCount(queue) == 1);
-        Assert.That(ResultCount(), Is.Zero);
-        var recovered = publisher.BasicGet(queue, autoAck: false);
-        Assert.That(recovered, Is.Not.Null);
-        Assert.That(recovered.Redelivered, Is.True);
-        Assert.That(Encoding.UTF8.GetString(recovered.Body.Span), Is.EqualTo("{invalid json"));
-        publisher.BasicNack(recovered.DeliveryTag, multiple: false, requeue: true);
+        var original = publisher.BasicGet(queue, autoAck: true);
+        Assert.That(original.Redelivered, Is.True);
+        Assert.That(Encoding.UTF8.GetString(original.Body.Span), Is.EqualTo("{broken"));
     }
 
     [Test]
@@ -282,6 +326,7 @@ public class RabbitMqSubscriptionTests : IntegrationFixture
     {
         var properties = publisher.CreateBasicProperties();
         properties.Persistent = true;
+        properties.MessageId = "test-id";
         publisher.BasicPublish(target ?? exchange, "", properties, Encoding.UTF8.GetBytes(message is string text ? text : JsonConvert.SerializeObject(message)));
         publisher.WaitForConfirmsOrDie(TimeSpan.FromSeconds(5));
     }

@@ -36,6 +36,51 @@ public class IngestionConcurrencyTests : IntegrationFixture
     }
 
     [Test]
+    public async Task Identical_pairings_in_different_divisions_survive_concurrent_redelivery()
+    {
+        await Parallel(8, n =>
+        {
+            using var db = new ApplicationDbContext(options);
+            var ingestion = new IngestionService(db, TimeProvider.System);
+            var result = Result(n % 2);
+            var fixture = Fixture(n % 2);
+            result.Date = Result(0).Date;
+            fixture.Date = Fixture(0).Date;
+            ingestion.SaveFixture(fixture);
+            ingestion.SaveResult(result);
+        });
+        using var check = new ApplicationDbContext(options);
+        Assert.That(check.Fixtures.Select(f => f.Division), Is.EquivalentTo(new[] { "E0", "D1" }));
+        Assert.That(check.Results.Select(r => r.Division), Is.EquivalentTo(new[] { "E0", "D1" }));
+        Assert.That(check.Fixtures.All(x => x.Revision == 1), Is.True);
+        Assert.That(check.Results.All(x => x.Revision == 1 && x.ScoreRevision == 1), Is.True);
+        Assert.That(check.MarketQuotes.Count(), Is.EqualTo(8));
+    }
+
+    [Test]
+    public void Conflicting_source_and_natural_keys_never_overwrite_either_row()
+    {
+        using var db = new ApplicationDbContext(options);
+        var ingestion = new IngestionService(db, TimeProvider.System);
+        ingestion.SaveFixture(Fixture(1));
+        ingestion.SaveFixture(Fixture(3));
+        ingestion.SaveResult(Result(1));
+        ingestion.SaveResult(Result(3));
+        var fixture = Fixture(1);
+        var result = Result(1);
+        fixture.Date = Fixture(3).Date;
+        result.Date = Result(3).Date;
+        Assert.That(() => ingestion.SaveFixture(fixture), Throws.InvalidOperationException.With.Message.Contains("separate rows"));
+        Assert.That(() => ingestion.SaveResult(result), Throws.InvalidOperationException.With.Message.Contains("separate rows"));
+        fixture.SourceMatchId = result.SourceMatchId = "unrelated";
+        Assert.That(() => ingestion.SaveFixture(fixture), Throws.InvalidOperationException.With.Message.Contains("different source ID"));
+        Assert.That(() => ingestion.SaveResult(result), Throws.InvalidOperationException.With.Message.Contains("different source ID"));
+        Assert.That(db.Fixtures.Select(x => x.SourceMatchId), Is.EquivalentTo(new[] { "fixture-1", "fixture-3" }));
+        Assert.That(db.Results.Select(x => x.SourceMatchId), Is.EquivalentTo(new[] { "result-1", "result-3" }));
+        Assert.That(db.MarketQuotes.Count(), Is.EqualTo(8));
+    }
+
+    [Test]
     public async Task Concurrent_distinct_results_and_fixtures_commit_with_their_quotes()
     {
         await Parallel(8, worker =>

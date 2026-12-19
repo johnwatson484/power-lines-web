@@ -58,7 +58,7 @@ public class MessageService(IOptions<MessageOptions> messageOptions, IServiceSco
             cancellationToken.ThrowIfCancellationRequested();
             receive(message); // Ingestion returns only after its database transaction commits.
             return Task.CompletedTask;
-        }, logger, retryDelay, stoppingToken);
+        }, logger, TimeSpan.FromSeconds(messageOptions.RetryDelaySeconds), stoppingToken, messageOptions.MaxProcessingAttempts);
 
     private void ReceiveImportStatus(string message)
     {

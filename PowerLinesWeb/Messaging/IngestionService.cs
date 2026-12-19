@@ -41,14 +41,17 @@ public class IngestionService(ApplicationDbContext db, TimeProvider clock)
     {
         Validate(incoming.Division, incoming.HomeTeam, incoming.AwayTeam, incoming.Date);
         using var transaction = BeginIngestionTransaction();
-        var existing = db.Fixtures.SingleOrDefault(x => (incoming.SourceMatchId != null && x.SourceMatchId == incoming.SourceMatchId) ||
-            (x.Division == incoming.Division && x.Date == incoming.Date && x.HomeTeam == incoming.HomeTeam && x.AwayTeam == incoming.AwayTeam));
+        var candidates = db.Fixtures.Where(x => (incoming.SourceMatchId != null && x.SourceMatchId == incoming.SourceMatchId) ||
+            (x.Division == incoming.Division && x.Date == incoming.Date && x.HomeTeam == incoming.HomeTeam && x.AwayTeam == incoming.AwayTeam)).ToList();
+        if (candidates.Count > 1)
+            throw new InvalidOperationException("Fixture source ID and match key identify separate rows.");
+        var existing = candidates.SingleOrDefault();
         var now = clock.GetUtcNow().UtcDateTime;
         if (existing == null)
         {
-            // A rename without a source identity/explicit alias must be resolved, never silently duplicated.
+            // A rename without a source identity must be resolved, never silently duplicated.
             if (db.Fixtures.Any(x => x.Division == incoming.Division && x.Date == incoming.Date && (x.HomeTeam == incoming.HomeTeam || x.AwayTeam == incoming.AwayTeam)))
-                throw new InvalidOperationException("Ambiguous renamed fixture; reconcile source identity/alias first.");
+                throw new InvalidOperationException("Ambiguous renamed fixture; check source identity first.");
             incoming.FixtureId = 0;
             incoming.MatchOdds = null;
             incoming.Created = now; incoming.Updated = now; incoming.Revision = 1;
@@ -56,17 +59,21 @@ public class IngestionService(ApplicationDbContext db, TimeProvider clock)
         }
         else
         {
+            if (existing.SourceMatchId != null && incoming.SourceMatchId != null && existing.SourceMatchId != incoming.SourceMatchId)
+                throw new InvalidOperationException("Match key is already assigned to a different source ID.");
+            existing.SourceMatchId ??= incoming.SourceMatchId;
+            if (existing.Division != incoming.Division || existing.HomeTeam != incoming.HomeTeam || existing.AwayTeam != incoming.AwayTeam)
+                throw new InvalidOperationException("Fixture identity correction requires explicit identity resolution.");
             if (existing.Date != incoming.Date && db.Results.Any(x => x.Division == existing.Division && x.Date.Date == existing.Date.Date && x.HomeTeam == existing.HomeTeam && x.AwayTeam == existing.AwayTeam))
                 throw new InvalidOperationException("A completed fixture identity cannot be reused; resolve the repeated pairing explicitly.");
             var before = ForecastVersions.Hash(new { existing.Division, Date = existing.Date.Ticks, existing.HomeTeam, existing.AwayTeam, existing.HomeOddsAverage, existing.DrawOddsAverage, existing.AwayOddsAverage, existing.SourceFileHash, existing.PriceKind, QuoteObservedAt = existing.QuoteObservedAt.HasValue ? existing.QuoteObservedAt.Value.Ticks : (long?)null, existing.LifecycleStatus });
-            existing.Division = incoming.Division; existing.Date = incoming.Date;
-            existing.HomeTeam = incoming.HomeTeam; existing.AwayTeam = incoming.AwayTeam;
+            existing.Date = incoming.Date;
             if (ValidPrices(incoming.HomeOddsAverage, incoming.DrawOddsAverage, incoming.AwayOddsAverage))
             { existing.HomeOddsAverage = incoming.HomeOddsAverage; existing.DrawOddsAverage = incoming.DrawOddsAverage; existing.AwayOddsAverage = incoming.AwayOddsAverage; }
             if (incoming.SourceFileHash != null)
             {
                 existing.SourceUrl = incoming.SourceUrl; existing.SourceSeason = incoming.SourceSeason; existing.SourceFileHash = incoming.SourceFileHash;
-                existing.SourceRowId = incoming.SourceRowId; existing.SourceMatchId = incoming.SourceMatchId;
+                existing.SourceRowId = incoming.SourceRowId;
                 if (ValidPrices(incoming.HomeOddsAverage, incoming.DrawOddsAverage, incoming.AwayOddsAverage))
                 { existing.PriceKind = incoming.PriceKind; existing.PriceCollection = incoming.PriceCollection; existing.QuoteObservedAt = incoming.QuoteObservedAt; }
             }
@@ -93,19 +100,25 @@ public class IngestionService(ApplicationDbContext db, TimeProvider clock)
         if (incoming.FullTimeHomeGoals < 0 || incoming.FullTimeAwayGoals < 0 || incoming.FullTimeResult != (incoming.FullTimeHomeGoals > incoming.FullTimeAwayGoals ? "H" : incoming.FullTimeHomeGoals < incoming.FullTimeAwayGoals ? "A" : "D"))
             throw new FormatException("Invalid score/outcome");
         using var transaction = BeginIngestionTransaction();
-        var existing = db.Results.SingleOrDefault(x => (incoming.SourceMatchId != null && x.SourceMatchId == incoming.SourceMatchId) ||
-            (x.Division == incoming.Division && x.Date == incoming.Date && x.HomeTeam == incoming.HomeTeam && x.AwayTeam == incoming.AwayTeam));
+        var candidates = db.Results.Where(x => (incoming.SourceMatchId != null && x.SourceMatchId == incoming.SourceMatchId) ||
+            (x.Division == incoming.Division && x.Date == incoming.Date && x.HomeTeam == incoming.HomeTeam && x.AwayTeam == incoming.AwayTeam)).ToList();
+        if (candidates.Count > 1)
+            throw new InvalidOperationException("Result source ID and match key identify separate rows.");
+        var existing = candidates.SingleOrDefault();
         var now = clock.GetUtcNow().UtcDateTime;
         if (existing == null)
         {
             if (db.Results.Any(x => x.Division == incoming.Division && x.Date == incoming.Date && (x.HomeTeam == incoming.HomeTeam || x.AwayTeam == incoming.AwayTeam)))
-                throw new InvalidOperationException("Ambiguous renamed result; reconcile source identity/alias first.");
+                throw new InvalidOperationException("Ambiguous renamed result; check source identity first.");
             incoming.ResultId = 0;
             incoming.Created = now; incoming.Updated = now; incoming.Revision = 1; incoming.ScoreRevision = 1;
             db.Results.Add(incoming); existing = incoming;
         }
         else
         {
+            if (existing.SourceMatchId != null && incoming.SourceMatchId != null && existing.SourceMatchId != incoming.SourceMatchId)
+                throw new InvalidOperationException("Match key is already assigned to a different source ID.");
+            existing.SourceMatchId ??= incoming.SourceMatchId;
             if (existing.Date != incoming.Date || existing.Division != incoming.Division || existing.HomeTeam != incoming.HomeTeam || existing.AwayTeam != incoming.AwayTeam)
                 throw new InvalidOperationException("Result identity correction requires explicit identity resolution.");
             var scoreChanged = existing.FullTimeHomeGoals != incoming.FullTimeHomeGoals || existing.FullTimeAwayGoals != incoming.FullTimeAwayGoals || existing.FullTimeResult != incoming.FullTimeResult;
@@ -125,7 +138,7 @@ public class IngestionService(ApplicationDbContext db, TimeProvider clock)
             {
                 changed |= existing.SourceFileHash != incoming.SourceFileHash;
                 existing.SourceUrl = incoming.SourceUrl; existing.SourceSeason = incoming.SourceSeason; existing.SourceFileHash = incoming.SourceFileHash;
-                existing.SourceRowId = incoming.SourceRowId; existing.SourceMatchId = incoming.SourceMatchId;
+                existing.SourceRowId = incoming.SourceRowId;
             }
             if (scoreChanged) existing.ScoreRevision++;
             if (changed) { existing.Revision++; existing.Updated = now; }

@@ -17,7 +17,7 @@ namespace PowerLinesWeb.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "8.0.8")
+                .HasAnnotation("ProductVersion", "10.0.14")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -106,7 +106,7 @@ namespace PowerLinesWeb.Migrations
                     b.HasIndex("SourceMatchId")
                         .IsUnique();
 
-                    b.HasIndex("Date", "HomeTeam", "AwayTeam")
+                    b.HasIndex("Division", "Date", "HomeTeam", "AwayTeam")
                         .IsUnique();
 
                     b.ToTable("fixtures");
@@ -308,7 +308,7 @@ namespace PowerLinesWeb.Migrations
                     b.HasIndex("SourceMatchId")
                         .IsUnique();
 
-                    b.HasIndex("Date", "HomeTeam", "AwayTeam")
+                    b.HasIndex("Division", "Date", "HomeTeam", "AwayTeam")
                         .IsUnique();
 
                     b.ToTable("results");
