@@ -53,9 +53,9 @@ public class ApplicationDbContext : DbContext
         modelBuilder.Entity<Fixture>().HasIndex(x => x.SourceMatchId).IsUnique();
         modelBuilder.Entity<Result>().HasIndex(x => x.SourceMatchId).IsUnique();
         modelBuilder.Entity<Fixture>()
-            .HasIndex(x => new { x.Date, x.HomeTeam, x.AwayTeam }).IsUnique();
+            .HasIndex(x => new { x.Division, x.Date, x.HomeTeam, x.AwayTeam }).IsUnique();
 
         modelBuilder.Entity<Result>()
-            .HasIndex(x => new { x.Date, x.HomeTeam, x.AwayTeam }).IsUnique();
+            .HasIndex(x => new { x.Division, x.Date, x.HomeTeam, x.AwayTeam }).IsUnique();
     }
 }

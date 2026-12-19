@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Preview or purge only the three Web import subscriptions with writers stopped."""
+import argparse
+import json
+import os
+import subprocess
+import sys
+
+parser = argparse.ArgumentParser(description=__doc__)
+location = parser.add_mutually_exclusive_group()
+location.add_argument("--compose", action="store_true", help="use the Web Compose broker")
+location.add_argument("--container", help="run rabbitmqctl in this Docker container")
+parser.add_argument("--vhost", default="/")
+parser.add_argument("--fixtures", default=os.getenv("Message__FixtureSubscription", "fixtures-web"))
+parser.add_argument("--results", default=os.getenv("Message__ResultSubscription", "results-web"))
+parser.add_argument("--imports", default="imports-web")
+parser.add_argument("--execute", action="store_true", help="delete ready messages from the listed queues")
+args = parser.parse_args()
+targets = [args.fixtures, args.results, args.imports]
+if len(set(targets)) != 3 or any(not q or q.startswith("-") or q.endswith(".dead") for q in targets):
+    parser.error("Specify three distinct subscription queues, excluding dead-letter queues.")
+
+prefix = []
+if args.compose:
+    prefix = ["docker", "compose", "exec", "-T", "power-lines-message"]
+elif args.container:
+    prefix = ["docker", "exec", args.container]
+
+
+def rabbit(*command):
+    return subprocess.check_output(prefix + ["rabbitmqctl", *command], text=True)
+
+
+def inspect_queues():
+    data = rabbit("list_queues", "-p", args.vhost, "--formatter=json",
+                  "name", "messages_ready", "messages_unacknowledged", "consumers")
+    rows = {row["name"]: row for row in json.loads(data)}
+    busy = False
+    for name in targets:
+        if name not in rows:
+            sys.exit(f"Missing queue {name!r} in {args.vhost!r}. Check subscription names.")
+        row = rows[name]
+        print(f"{name}: ready={row['messages_ready']} unacknowledged={row['messages_unacknowledged']} "
+              f"consumers={row['consumers']}", flush=True)
+        busy |= row["consumers"] != 0 or row["messages_unacknowledged"] != 0
+    return busy
+
+
+print(f"Virtual host {args.vhost!r}, command: {' '.join(prefix + ['rabbitmqctl'])}", flush=True)
+busy = inspect_queues()
+if not args.execute:
+    print("Preview only. Stop publishers and consumers before using --execute.")
+elif busy:
+    sys.exit("Refusing to purge while any target has consumers or unacknowledged messages.")
+else:
+    for queue in targets:
+        print(rabbit("purge_queue", "-p", args.vhost, queue).strip(), flush=True)
+    inspect_queues()
